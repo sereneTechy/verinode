@@ -8,24 +8,75 @@ on:
 
 jobs:
   build-and-verify:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python-version: ["3.11"]
+    runs-on: ${{ matrix.os }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python
+      - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python-version }}
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Verify C compiler availability
-        run: gcc --version
+      # --- Toolchain availability -------------------------------------
+      # Ubuntu and macOS runners ship gcc/clang. Windows runners do not,
+      # so install mingw-w64 there and make it discoverable on PATH.
+      - name: Verify C compiler availability (POSIX)
+        if: runner.os != 'Windows'
+        run: |
+          if command -v gcc >/dev/null 2>&1; then gcc --version; fi
+          if command -v clang >/dev/null 2>&1; then clang --version; fi
 
+      - name: Install C compiler (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          choco install mingw --no-progress -y
+          echo "C:\ProgramData\chocolatey\bin" >> $GITHUB_PATH
+          echo "C:\Program Files\mingw64\bin"   >> $GITHUB_PATH
+
+      - name: Verify C compiler availability (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $gcc = Get-Command gcc -ErrorAction SilentlyContinue
+          if (-not $gcc) { Write-Error "gcc not found on PATH"; exit 1 }
+          gcc --version
+
+      # --- Run compiler + regression suite ----------------------------
+      # VeriNodeCompiler.py exits non-zero if any negative test fails.
       - name: Run VeriNode compiler & regression suite
         run: python VeriNodeCompiler.py
+
+      # --- Hygiene ----------------------------------------------------
+      # The run creates build/ and verinode_registry/. If .gitignore
+      # doesn't cover them, the working tree will be dirty — fail loudly.
+      - name: Assert no build artifacts leaked into the tree
+        shell: bash
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "Working tree dirty after run — .gitignore missing or incomplete:"
+            git status --porcelain
+            exit 1
+          fi
+
+      # --- Debug artifacts on failure ---------------------------------
+      - name: Upload build output on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verinode-build-${{ matrix.os }}-py${{ matrix.python-version }}
+          path: |
+            build/
+            verinode_registry/
+          if-no-files-found: ignore
