@@ -1,0 +1,11 @@
+# Compiled VeriNode build artifacts & registry outputs
+build/
+verinode_registry/
+*.vpkg.json
+
+# Python cache & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
